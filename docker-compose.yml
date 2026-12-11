@@ -2,7 +2,7 @@ name: jusnity-lab-d17-solution
 
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
     environment:
       POSTGRES_DB: campus_portal
       POSTGRES_USER: postgres
@@ -14,6 +14,9 @@ services:
       interval: 2s
       timeout: 3s
       retries: 15
+    security_opt:
+      - no-new-privileges:true
+    # DB は外向き通信のできない内部ネットワークだけに置く
     networks:
       - backend
 
@@ -24,25 +27,39 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    # 直通ポートは公開しない（ゲートウェイ経由のみ）
+    # 直通ポートは公開しない（ゲートウェイ経由のみ）。API も内部ネットワークだけに置き、外向き通信をさせない
     expose:
       - "8000"
     networks:
-      - frontend
+      - app
       - backend
+    # 非 root（Dockerfile の USER 10001）・全 capability 削除・読み取り専用ファイルシステム・特権昇格の禁止
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
 
   gateway:
-    image: nginx:1.27-alpine
+    image: nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
     volumes:
       - ./gateway/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
       - api
+    # ホストへ公開するのはゲートウェイだけ（127.0.0.1 のみ）。ゲートウェイは edge 経由で外向き通信が可能
     ports:
       - "127.0.0.1:${LAB_PORT:-20660}:8080"
+    security_opt:
+      - no-new-privileges:true
     networks:
-      - frontend
+      - edge
+      - app
 
 networks:
-  frontend:
+  edge:
+  app:
+    internal: true
   backend:
     internal: true

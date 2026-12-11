@@ -66,12 +66,27 @@ def student_scope_clause(conn, staff: dict):
 
 
 def audit(conn, staff_id: Optional[str], action: str, target_ref: str, decision: str, returned_count: int) -> None:
-    # 個人情報（氏名・住所・電話・メール）やトークンは記録しない。学生番号と判定結果だけを残す
+    # 個人情報（氏名・住所・電話・メール）やトークンは記録しない。学生番号と判定結果だけを残す。
+    # target_ref は切り詰めない（長さ制約に反すれば INSERT が失敗し、応答も返さない＝記録できない閲覧は許さない）
     conn.execute(
         "INSERT INTO student_access_logs (staff_id, action, target_ref, decision, returned_count) "
         "VALUES (%s, %s, %s, %s, %s)",
-        (staff_id, action, target_ref[:160], decision, returned_count),
+        (staff_id, action, target_ref, decision, returned_count),
     )
+
+
+def audit_list(conn, staff_id: str, student_nos: list[str]) -> None:
+    # 一覧で返した学生は1人1行で記録する（学生数が増えても学生番号が欠けず、学生番号で絞り込める）
+    if not student_nos:
+        audit(conn, staff_id, "student_list", "list", "allowed", 0)
+        return
+    with conn.transaction():
+        with conn.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO student_access_logs (staff_id, action, target_ref, decision, returned_count) "
+                "VALUES (%s, 'student_list', %s, 'allowed', 1)",
+                [(staff_id, f"student:{no}") for no in student_nos],
+            )
 
 
 def deny(conn, status: int, staff_id: Optional[str], action: str, target_ref: str) -> JSONResponse:
@@ -102,8 +117,7 @@ def list_students(authorization: Optional[str] = Header(default=None)):
             f"SELECT {STUDENT_COLUMNS} FROM student_records WHERE {clause} ORDER BY student_no",
             params,
         ).fetchall()
-        audit(conn, staff["staff_id"], "student_list",
-              "list:" + ",".join(r["student_no"] for r in rows), "allowed", len(rows))
+        audit_list(conn, staff["staff_id"], [r["student_no"] for r in rows])
     return {"count": len(rows), "items": rows}
 
 

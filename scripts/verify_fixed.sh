@@ -31,17 +31,26 @@ expect_code() {
 }
 
 echo "=== [0] Waiting for service readiness (${BASE_URL}/ready) ==="
+# 注意：このスクリプトは solution ブランチの解答例そのものの動作確認用（variant・拒否の本文・権限表・ログの各行まで完全一致で照合する）。
+#       自分で直した main に当てても合格しない。
 ready_ok=0
+variant=""
 for _ in $(seq 1 30); do
   resp="$(curl -fsS -m 2 "${BASE_URL}/ready" 2>/dev/null || true)"
-  if echo "$resp" | python3 -c 'import sys,json; d=json.load(sys.stdin); sys.exit(0 if d.get("service")=="jusnity-campus-portal-lab" and d.get("variant")=="hardened-solution" and d.get("students_seeded")==6 else 1)' 2>/dev/null; then
+  if variant="$(echo "$resp" | python3 -c 'import sys,json; d=json.load(sys.stdin); ok=d.get("service")=="jusnity-campus-portal-lab" and d.get("students_seeded")==6; print(d.get("variant","")); sys.exit(0 if ok else 1)' 2>/dev/null)"; then
     ready_ok=1
     break
   fi
   sleep 1
 done
 if [[ "$ready_ok" -ne 1 ]]; then
-  echo "ERROR: jusnity-campus-portal-lab (hardened-solution) did not become ready on ${BASE_URL} (another service on this port?)" >&2
+  echo "ERROR: jusnity-campus-portal-lab did not become ready on ${BASE_URL} (not started yet, or another service on this port?)" >&2
+  exit 1
+fi
+if [[ "$variant" != "hardened-solution" ]]; then
+  echo "ERROR: the running lab reports variant='${variant}', not 'hardened-solution'." >&2
+  echo "       verify_fixed.sh only checks the solution branch's reference implementation (exact bodies, grant rows and log rows);" >&2
+  echo "       it is not a grader for your own fix on main. Run 'docker compose down -v' and start the solution branch to use it." >&2
   exit 1
 fi
 
@@ -87,6 +96,7 @@ b003 = body("l1_central_b003").get("student") or {}
 if b003.get("full_name") != "小林 葵" or b003.get("employer_name") != "架空サンプル製作所":
     sys.exit(f"FAIL: central registrar ST-B003 detail broken: {b003}")
 
+fac_visible = len(body("l1_fac_list").get("items") or [])
 grants = json.loads((d / "grants.json").read_text(encoding="utf-8"))
 expected = [
     "facility_ops:facility_rooms:all",
@@ -95,7 +105,8 @@ expected = [
 ]
 if grants != expected:
     sys.exit(f"FAIL: portal_role_grants inventory mismatch: {grants} != {expected}")
-print("PASS [1]: facility_ops has no student_profile grant (visible students 6 -> 0); central/facility normal duties intact; grant inventory = 3 rows.")
+print(f"PASS [1]: facility_ops has no student_profile grant (students visible to facility staff: {fac_visible}/{len(codes)}, main shows {len(codes)}/{len(codes)}); "
+      f"central/facility normal duties intact; grant inventory = {len(grants)} rows.")
 PY
 
 echo "=== [2] Layer 2: server-side scope check (own_dept), enumeration-safe 403, 401 for bad auth ==="
@@ -171,7 +182,7 @@ for name in ("l2_a_a002", "l2_f1", "l2_u2"):
 print("PASS [2]: own_dept scope enforced (3/3 per dept), 5 out-of-scope/missing/malformed -> identical 403, 5 bad-auth -> 401, no-store set.")
 PY
 
-echo "=== [3] Layer 3: access log rows match all 21 requests 1-to-1, without personal data or tokens ==="
+echo "=== [3] Layer 3: access log rows match every request (list views: one row per returned student), without personal data or tokens ==="
 docker compose exec -T db psql -U postgres -d campus_portal -t -A \
   -c "SELECT coalesce(json_agg(t)::text, '[]') FROM (SELECT staff_id, action, target_ref, decision, returned_count FROM student_access_logs WHERE log_id > ${start_max_id} ORDER BY log_id) t;" \
   > "$TMP_DIR/new_logs.json"
@@ -181,17 +192,22 @@ import json, pathlib, sys
 
 raw = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
 rows = json.loads(raw)
-ALL6 = "list:ST-A001,ST-A002,ST-A003,ST-B001,ST-B002,ST-B003"
+def listed(staff, codes):
+    # 一覧で返した学生は1人1行（学生番号を切り捨てずに残す）
+    return [(staff, "student_list", f"student:{c}", "allowed", 1) for c in codes]
+
+A3 = ["ST-A001", "ST-A002", "ST-A003"]
+B3 = ["ST-B001", "ST-B002", "ST-B003"]
 expected = [
     ("S-104", "student_list", "list", "denied_forbidden", 0),
     ("S-104", "student_detail", "student:ST-A001", "denied_forbidden", 0),
     ("S-104", "student_detail", "student:ST-B002", "denied_forbidden", 0),
     ("S-104", "facility_rooms", "rooms", "allowed", 2),
-    ("S-101", "student_list", ALL6, "allowed", 6),
+    *listed("S-101", A3 + B3),
     ("S-101", "student_detail", "student:ST-B003", "allowed", 1),
     ("S-102", "facility_rooms", "rooms", "denied_forbidden", 0),
-    ("S-102", "student_list", "list:ST-A001,ST-A002,ST-A003", "allowed", 3),
-    ("S-103", "student_list", "list:ST-B001,ST-B002,ST-B003", "allowed", 3),
+    *listed("S-102", A3),
+    *listed("S-103", B3),
     ("S-102", "student_detail", "student:ST-A002", "allowed", 1),
     ("S-103", "student_detail", "student:ST-B001", "allowed", 1),
     ("S-102", "student_detail", "student:ST-B001", "denied_forbidden", 0),
@@ -210,13 +226,13 @@ if actual != expected:
     sys.exit(f"FAIL: access log rows mismatch\nexpected ({len(expected)}): {expected}\nactual   ({len(actual)}): {actual}")
 
 for secret in ("山田 太郎", "佐藤 花子", "伊藤 美咲", "小林 葵", "090-0000-00", "@example.invalid",
-               "サンプル区", "架空サンプル製作所", "tok_", "invalid_token_xyz", "OR 1=1"):
+               "サンプル区", "架空商事", "架空サンプル製作所", "tok_", "invalid_token_xyz", "dXNlcjpwYXNz", "OR 1=1"):
     if secret in raw:
         sys.exit(f"FAIL: sensitive value '{secret}' leaked into student_access_logs")
-print(f"PASS [3]: all {len(actual)} requests (allowed / forbidden / unauthenticated) recorded 1-to-1 with student numbers only.")
+print(f"PASS [3]: {len(actual)} log rows match all 21 requests (allowed / forbidden / unauthenticated; list views one row per student) with student numbers only.")
 PY
 
-echo "=== [4] Layer 4: host port bindings, internal backend, non-root API, least-privilege DB role ==="
+echo "=== [4] Layer 4: host port bindings, internal networks, hardened non-root API, least-privilege non-owner DB role ==="
 api_cid="$(docker compose ps -q api)"
 db_cid="$(docker compose ps -q db)"
 gw_cid="$(docker compose ps -q gateway)"
@@ -243,11 +259,25 @@ others = {k: v for k, v in gw.items() if k != "8080/tcp" and v}
 if others or len(bind) != 1 or bind[0].get("HostIp") != "127.0.0.1" or bind[0].get("HostPort") != port:
     sys.exit(f"FAIL: gateway binding is not strictly 127.0.0.1:{port}: {gw}")
 
-nets = json.loads(subprocess.check_output(["docker", "inspect", "-f", "{{json .NetworkSettings.Networks}}", db_cid], text=True))
-for name in nets:
-    internal = subprocess.check_output(["docker", "network", "inspect", "-f", "{{.Internal}}", name], text=True).strip()
-    if internal != "true":
-        sys.exit(f"FAIL: db is attached to non-internal network {name}")
+def inspect(cid, fmt):
+    return json.loads(subprocess.check_output(["docker", "inspect", "-f", fmt, cid], text=True))
+
+# DB と API は外向き通信のできない内部ネットワークだけにつなぐ（ホスト公開・外向き通信はゲートウェイだけ）
+for label, cid in (("db", db_cid), ("api", api_cid)):
+    for name in inspect(cid, "{{json .NetworkSettings.Networks}}"):
+        internal = subprocess.check_output(["docker", "network", "inspect", "-f", "{{.Internal}}", name], text=True).strip()
+        if internal != "true":
+            sys.exit(f"FAIL: {label} is attached to non-internal network {name} (outbound traffic possible)")
+
+hc = inspect(api_cid, "{{json .HostConfig}}")
+if [c.upper() for c in (hc.get("CapDrop") or [])] not in (["ALL"], ["CAP_ALL"]) or hc.get("CapAdd"):
+    sys.exit(f"FAIL: api must drop all capabilities (CapDrop={hc.get('CapDrop')}, CapAdd={hc.get('CapAdd')})")
+if hc.get("ReadonlyRootfs") is not True:
+    sys.exit("FAIL: api root filesystem is not read-only")
+if not any(o.replace("=", ":") in ("no-new-privileges:true", "no-new-privileges") for o in (hc.get("SecurityOpt") or [])):
+    sys.exit(f"FAIL: api lacks no-new-privileges (SecurityOpt={hc.get('SecurityOpt')})")
+if hc.get("Privileged"):
+    sys.exit("FAIL: api runs privileged")
 PY
 
 direct_resp="$(curl -sS -m 2 "http://127.0.0.1:${DIRECT_PORT}/ready" 2>/dev/null || true)"
@@ -272,7 +302,12 @@ denied_ops = [
     ("insert_grant", "INSERT INTO portal_role_grants (role_code, resource, scope) VALUES ('facility_ops', 'student_profile', 'all')"),
     ("update_grant", "UPDATE portal_role_grants SET scope = 'all'"),
     ("delete_grant", "DELETE FROM portal_role_grants"),
+    ("truncate_logs", "TRUNCATE student_access_logs"),
+    ("disable_log_triggers", "ALTER TABLE student_access_logs DISABLE TRIGGER ALL"),
     ("update_staff", "UPDATE portal_staff SET role_code = 'registrar_central'"),
+    ("insert_staff", "INSERT INTO portal_staff (staff_id, token_sha256, display_name, role_code) VALUES ('S-999', repeat('0', 64), 'x', 'registrar_central')"),
+    ("delete_staff", "DELETE FROM portal_staff"),
+    ("select_staff_display_name", "SELECT display_name FROM portal_staff LIMIT 1"),
     ("update_student", "UPDATE student_records SET phone = 'x'"),
     ("delete_student", "DELETE FROM student_records"),
     ("insert_student", "INSERT INTO student_records (student_no, full_name, email, home_address, phone, faculty_name, dept_code, dept_name, enrollment_status) VALUES ('ST-X001','x','x','x','x','x','x','x','x')"),
@@ -287,6 +322,12 @@ with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
     row = conn.execute("SELECT usesuper FROM pg_user WHERE usename = current_user").fetchone()
     if row is None or row[0] is not False:
         sys.exit(f"FAIL: app DB role is superuser or unknown ({row})")
+    owned = conn.execute(
+        "SELECT tablename, tableowner FROM pg_tables WHERE schemaname = 'public' "
+        "AND pg_has_role(current_user, tableowner, 'MEMBER')"
+    ).fetchall()
+    if owned:
+        sys.exit(f"FAIL: app DB role owns (or is a member of the owner of) tables: {owned}")
     for label, sql in denied_ops:
         try:
             conn.execute("BEGIN READ WRITE")
@@ -307,8 +348,8 @@ with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
             conn.execute("ROLLBACK")
         except psycopg.Error as exc:
             sys.exit(f"FAIL: required operation {label} failed (sqlstate={exc.sqlstate})")
-print(f"PASS [4]: non-superuser; {len(denied_ops)} log-tamper / grant-rewrite / data-write ops denied with 42501; read + log-append still work.")
+print(f"PASS [4]: non-superuser, owns no tables; {len(denied_ops)} log-tamper / grant-rewrite / staff-rewrite / data-write ops denied with 42501; read + log-append still work.")
 PY
-echo "PASS [4]: only 127.0.0.1:${PORT} published, DB on internal network, direct port ${DIRECT_PORT} closed, API PID 1 uid=${pid1_uid}."
+echo "PASS [4]: only 127.0.0.1:${PORT} published, DB and API on internal networks only, direct port ${DIRECT_PORT} closed, API PID 1 uid=${pid1_uid} (cap_drop ALL, read-only rootfs, no-new-privileges)."
 
 echo "ALL FIXED VERIFICATION CHECKS PASSED"

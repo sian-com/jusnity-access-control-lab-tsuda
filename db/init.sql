@@ -96,12 +96,13 @@ CREATE TABLE student_access_logs (
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC;
 
--- 読み取りのみ（更新・削除・追加は不可）
-GRANT SELECT (staff_id, token_sha256, display_name, role_code, dept_code, is_active) ON portal_staff TO portal_app;
+-- テーブルの所有者は postgres のまま。portal_app は所有者ではないので、トリガーの無効化・ALTER・TRUNCATE はできない
+-- 読み取りのみ（更新・削除・追加は不可）。アプリが使う列だけに絞る（portal_staff.display_name は使わないので付与しない）
+GRANT SELECT (staff_id, token_sha256, role_code, dept_code, is_active) ON portal_staff TO portal_app;
 GRANT SELECT (role_code, resource, scope) ON portal_role_grants TO portal_app;
 GRANT SELECT ON student_records TO portal_app;
 GRANT SELECT (room_code, room_name, capacity) ON facility_rooms TO portal_app;
 
--- 閲覧ログは追記（INSERT）のみ。アプリロールからの閲覧・改ざん・削除は拒否する
+-- 閲覧ログは追記（INSERT）のみ。アプリロールからの閲覧・改ざん・削除・TRUNCATE は拒否する
 GRANT INSERT (staff_id, action, target_ref, decision, returned_count) ON student_access_logs TO portal_app;
 GRANT USAGE ON SEQUENCE student_access_logs_log_id_seq TO portal_app;
