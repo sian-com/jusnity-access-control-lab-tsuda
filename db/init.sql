@@ -1,8 +1,21 @@
--- 教材用の架空データベース初期化スクリプト（main：脆弱構成）
+-- 教材用の架空データベース初期化スクリプト（solution：権限の棚卸し・最小権限・追記専用の閲覧ログ）
 -- 架空の学事ポータル。実在の大学・システムの画面や項目を写したものではありません。
 
--- アプリ接続ロール
-CREATE ROLE portal_app WITH LOGIN PASSWORD 'portal_app_demo_pass' SUPERUSER;
+-- アプリ接続ロール（非スーパーユーザー・最小権限）
+CREATE ROLE portal_app WITH
+    LOGIN
+    PASSWORD 'portal_app_demo_pass'
+    NOSUPERUSER
+    NOCREATEDB
+    NOCREATEROLE
+    NOINHERIT
+    NOREPLICATION
+    NOBYPASSRLS;
+
+REVOKE ALL ON DATABASE campus_portal FROM PUBLIC;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT CONNECT ON DATABASE campus_portal TO portal_app;
+GRANT USAGE ON SCHEMA public TO portal_app;
 
 -- 職員アカウント（トークンは SHA-256 で保管）
 CREATE TABLE portal_staff (
@@ -33,8 +46,8 @@ CREATE TABLE portal_role_grants (
 INSERT INTO portal_role_grants (role_code, resource, scope) VALUES
     ('registrar_central', 'student_profile', 'all'),
     ('registrar_dept', 'student_profile', 'own_dept'),
-    ('facility_ops', 'facility_rooms', 'all'),
-    ('facility_ops', 'student_profile', 'all');
+    ('facility_ops', 'facility_rooms', 'all');
+-- 棚卸しの結果：施設担当（facility_ops）の学生個人情報（student_profile）の閲覧権限は業務に不要なため削除した
 
 -- 学生の個人情報（すべて架空）
 CREATE TABLE student_records (
@@ -74,8 +87,21 @@ CREATE TABLE student_access_logs (
     log_id SERIAL PRIMARY KEY,
     occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     staff_id TEXT,
-    action TEXT NOT NULL,
-    target_ref TEXT NOT NULL,
-    decision TEXT NOT NULL,
-    returned_count INTEGER NOT NULL DEFAULT 0
+    action TEXT NOT NULL CHECK (action IN ('student_list', 'student_detail', 'facility_rooms')),
+    target_ref TEXT NOT NULL CHECK (char_length(target_ref) BETWEEN 1 AND 160),
+    decision TEXT NOT NULL CHECK (decision IN ('allowed', 'denied_unauthenticated', 'denied_forbidden')),
+    returned_count INTEGER NOT NULL DEFAULT 0 CHECK (returned_count >= 0)
 );
+
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC;
+
+-- 読み取りのみ（更新・削除・追加は不可）
+GRANT SELECT (staff_id, token_sha256, display_name, role_code, dept_code, is_active) ON portal_staff TO portal_app;
+GRANT SELECT (role_code, resource, scope) ON portal_role_grants TO portal_app;
+GRANT SELECT ON student_records TO portal_app;
+GRANT SELECT (room_code, room_name, capacity) ON facility_rooms TO portal_app;
+
+-- 閲覧ログは追記（INSERT）のみ。アプリロールからの閲覧・改ざん・削除は拒否する
+GRANT INSERT (staff_id, action, target_ref, decision, returned_count) ON student_access_logs TO portal_app;
+GRANT USAGE ON SEQUENCE student_access_logs_log_id_seq TO portal_app;

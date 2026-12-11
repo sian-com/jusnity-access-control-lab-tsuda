@@ -1,4 +1,4 @@
-name: jusnity-lab-d17-main
+name: jusnity-lab-d17-solution
 
 services:
   db:
@@ -14,6 +14,8 @@ services:
       interval: 2s
       timeout: 3s
       retries: 15
+    networks:
+      - backend
 
   api:
     build: ./app
@@ -22,9 +24,12 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    # ゲートウェイを経由しないバックエンド直通ポートがホスト側に開いている
-    ports:
-      - "127.0.0.1:${LAB_DIRECT_PORT:-20661}:8000"
+    # 直通ポートは公開しない（ゲートウェイ経由のみ）
+    expose:
+      - "8000"
+    networks:
+      - frontend
+      - backend
 
   gateway:
     image: nginx:1.27-alpine
@@ -34,3 +39,10 @@ services:
       - api
     ports:
       - "127.0.0.1:${LAB_PORT:-20660}:8080"
+    networks:
+      - frontend
+
+networks:
+  frontend:
+  backend:
+    internal: true
