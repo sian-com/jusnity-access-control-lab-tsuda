@@ -11,16 +11,21 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 echo "=== [0] Waiting for service readiness (${BASE_URL}/ready) ==="
 ready_ok=0
+variant=""
 for _ in $(seq 1 30); do
   resp="$(curl -fsS -m 2 "${BASE_URL}/ready" 2>/dev/null || true)"
-  if echo "$resp" | python3 -c 'import sys,json; d=json.load(sys.stdin); sys.exit(0 if d.get("service")=="jusnity-campus-portal-lab" and d.get("students_seeded")==6 else 1)' 2>/dev/null; then
+  if variant="$(echo "$resp" | python3 -c 'import sys,json; d=json.load(sys.stdin); ok=d.get("service")=="jusnity-campus-portal-lab" and d.get("students_seeded")==6; print(d.get("variant","")); sys.exit(0 if ok else 1)' 2>/dev/null)"; then
     ready_ok=1
     break
   fi
   sleep 1
 done
 if [[ "$ready_ok" -ne 1 ]]; then
-  echo "ERROR: jusnity-campus-portal-lab did not become ready on ${BASE_URL} (another service on this port?)" >&2
+  echo "ERROR: jusnity-campus-portal-lab did not become ready on ${BASE_URL} (not started yet, or another service on this port?)" >&2
+  exit 1
+fi
+if [[ "$variant" != "vulnerable-main" ]]; then
+  echo "ERROR: the running lab reports variant='${variant}', not 'vulnerable-main'. reproduce.sh targets the vulnerable main build; run 'docker compose down -v' on the other branch first." >&2
   exit 1
 fi
 
